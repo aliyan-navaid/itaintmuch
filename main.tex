@@ -349,143 +349,177 @@ Docker Compose deployment on Windows / Linux x64}
 \end{frame}
 
 % ================================================================
-%  SLIDE 8 – COMPONENT B: CHUNKING & INDEXING
+%  COMPONENT B – CHUNKING (replaces old slide 8; 5 frames)
 % ================================================================
-\begin{frame}{Component B: Chunking \& Indexing (Solves P3)}
+
+% ---------- B1: WHY CHUNKING MATTERS ----------
+\begin{frame}{Component B: Why Chunking Matters (P3)}
+\begin{columns}[T,onlytextwidth]
+\column{0.32\textwidth}
+\begin{block}{Generation depends on retrieval}
+  \small
+  RAG only generates as well as the chunks it retrieves.
+  If the right passage is not found, the LLM either
+  \textbf{misses information} or \textbf{fills the gap with invented text}.
+\end{block}
+
+\column{0.32\textwidth}
+\begin{block}{First step of the pipeline}
+  \small
+  Chunking decides \textbf{what the system can find}.
+  Every later step (search, reranking, Self-RAG) depends on it.
+\end{block}
+
+\column{0.32\textwidth}
+\begin{block}{Pharma documents are hard}
+  \small
+  Heavily structured: specification sections, unit composition tables,
+  and headings such as \textbf{Dosage, Contraindications, Storage}.
+\end{block}
+\end{columns}
+
+\vspace{10pt}
+\begin{alertblock}{In one line}
+  \centering
+  Bad chunks $\Rightarrow$ missing evidence $\Rightarrow$ incomplete or hallucinated sections.
+\end{alertblock}
+\end{frame}
+
+% ---------- B2: PROBLEM WITH FIXED-SIZE CHUNKING ----------
+\begin{frame}{The Problem with Fixed-Size Chunking}
 \begin{columns}[T,onlytextwidth]
 \column{0.52\textwidth}
-\textbf{Problem:} Fixed-size chunks split headings, tables, short facts.
-
-\vspace{6pt}
-\textbf{Our approach:}
+\small
+Fixed-size chunking cuts text every $N$ tokens, whatever the document says.
 \begin{itemize}\setlength\itemsep{4pt}
-  \item \textbf{Hierarchical chunking} along headings;
-        stores heading path, level, parent/prev/next links.
-  \item \textbf{Table integrity}: each table stays in one chunk
-        with structured rows.
-  \item \textbf{Contextual retrieval}: a generated sentence
-        places each chunk in its document before indexing.
-  \item \textbf{Dual indexing}: dense (nomic-embed-text)
-        + BM25 keyword index.
+  \item A \textbf{section is cut in half}: a sentence and its meaning
+        end up in different chunks.
+  \item A \textbf{table is split}: a row such as
+        ``Cetirizine Dihydrochloride 10\,mg'' loses its column headers.
+  \item A \textbf{short chunk means nothing alone}: ``10\,mg'' does not say
+        which product, section or document.
 \end{itemize}
 
+\vspace{4pt}
+\textcolor{badred}{\textbf{Result:}} retrieval misses relevant text and
+generated sections come out incomplete.
+
 \column{0.45\textwidth}
-\begin{block}{Pilot Corpus -- Novex Cetirizine Tablet}
-  \centering
+\centering
+\begin{tikzpicture}[
+  chunk/.style={draw=fastblue, rounded corners=3pt, text width=5.0cm,
+                align=left, font=\scriptsize, fill=accent!8, inner sep=5pt},
+  bad/.style={chunk, draw=badred, fill=badred!8}
+]
+  \node[chunk] (a) at (0,0)
+    {\textbf{Chunk 41}\\ \dots\ Unit Composition\\ Cetirizine Dihydrochloride};
+  \node[bad] (b) at (0,-1.8)
+    {\textbf{Chunk 42}\\ 10\,mg \quad British Pharmacopoeia\\ \dots};
+  \draw[badred, dashed, thick]
+    ($(a.south west)+(-0.2,-0.18)$) -- ($(a.south east)+(0.2,-0.18)$);
+  \node[font=\scriptsize\itshape, text=badred, text width=5cm, align=center]
+    at (0,-3.15) {``10\,mg'' of which product?\\Which section?};
+\end{tikzpicture}
+
+{\tiny\color{gray}Illustration of a table row cut by a fixed-size split}
+\end{columns}
+\end{frame}
+
+% ---------- B3: OUR APPROACH ----------
+\begin{frame}{Our Approach: Two Ideas Combined}
+\begin{columns}[T,onlytextwidth]
+\column{0.485\textwidth}
+\begin{block}{1. Structure-aware hierarchical chunking}
   \small
-  \begin{tabular}{lr}
-    \toprule
-    Source files & 3 \\
-    Total chunks & \textbf{75} \\
-    Level 1 / Level 2 & 11 / 64 \\
-    With parent link & 62 \\
-    Containing tables & 6 \\
-    Avg.\ length & 298 chars \\
-    \bottomrule
-  \end{tabular}
+  We split along the \textbf{document's own headings}, so every chunk
+  is a complete section. Each chunk keeps:
+  \begin{itemize}\setlength\itemsep{2pt}
+    \item its heading name and \textbf{full heading path}
+          (e.g.\ Specification $\rightarrow$ Unit Composition)
+    \item its hierarchy level
+    \item links to its \textbf{parent, previous and next} chunk
+  \end{itemize}
+  Each table stays whole in one chunk, with its rows stored as structured data.
+\end{block}
+
+\column{0.485\textwidth}
+\begin{block}{2. Contextual retrieval (Anthropic-style)}
+  \small
+  An LLM writes \textbf{one short sentence per chunk} saying where it
+  comes from. The sentence is added to the chunk \textbf{before indexing}.
+  \begin{itemize}\setlength\itemsep{2pt}
+    \item A bare ``10\,mg'' now carries its product and section
+    \item Done once at indexing time, not on every query
+  \end{itemize}
 \end{block}
 \end{columns}
 \end{frame}
 
+% ---------- B4: WHAT A CHUNK LOOKS LIKE ----------
+\begin{frame}{What a Chunk Looks Like}
+\begin{columns}[T,onlytextwidth]
+\column{0.62\textwidth}
+\small
+\textbf{Unit composition table (chunk \texttt{nd\_chunk\_9})}\\[4pt]
+\begin{tabular}{@{}>{\bfseries}p{2.6cm}>{\RaggedRight\arraybackslash}p{5.6cm}@{}}
+  \toprule
+  Field & Value\\
+  \midrule
+  Source & ND.pdf, page 3\\[2pt]
+  Heading path & Specification Novex Cetirizine Film-Coated Tablet
+                 $\rightarrow$ Unit Composition\\[2pt]
+  Level & 2, with a parent chunk\\[2pt]
+  \texttt{has\_table} & true (all rows stay together)\\[2pt]
+  Context sentence & generated; places the table in the tablet specification\\[2pt]
+  Searchable text & context + heading + content\\
+  \bottomrule
+\end{tabular}
 
-% ================================================================
-% SLIDE 9 – COMPONENT C: GENERATION PIPELINE
-% ================================================================
-\begin{frame}{Component C: Generation Pipeline (Solves P4, P5)}
-\centering
-
-\begin{tikzpicture}[
-  scale=0.86,
-  transform shape,
-  step/.style={
-    draw=fastblue,
-    rounded corners=3pt,
-    minimum width=2.5cm,
-    minimum height=0.85cm,
-    align=center,
-    font=\scriptsize\bfseries,
-    fill=accent!12
-  },
-  dec/.style={
-    diamond,
-    draw=fastblue,
-    aspect=2.2,
-    minimum width=1.8cm,
-    minimum height=1.1cm,
-    align=center,
-    font=\scriptsize,
-    fill=warnamber!15,
-    inner sep=1pt
-  },
-  arr/.style={-{Stealth[length=4pt]},thick,fastblue},
-  lbl/.style={
-    font=\tiny\bfseries,
-    fill=white,
-    inner sep=2pt
-  }
-]
-
-% TOP ROW
-\node[step] (q)   at (0,0)    {Unit Query\\from Glossary};
-\node[step] (hyb) at (3.2,0)  {Hybrid Search\\Dense + BM25};
-\node[step] (rr)  at (6.4,0)  {Cross-Encoder\\Reranking};
-\node[dec]  (gr)  at (9.6,0)  {Evidence\\Grade?};
-
-% MIDDLE ROW
-\node[step] (gen) at (3.2,-2.2) {Local Draft\\(Ollama)};
-\node[step] (sr)  at (6.4,-2.2) {Self-RAG\\Check};
-\node[step] (rw)  at (9.6,-2.2) {Rewrite Query\\(max 2 retries)};
-\node[dec]  (sup) at (0,-2.2)   {Supported?};
-
-% BOTTOM ROW
-\node[step,fill=goodgreen!15] (ok)
-  at (0,-4.1) {\checkmark\;Verified};
-
-\node[step,fill=badred!15] (fl)
-  at (3.2,-4.1) {\faFlag\;Flagged};
-
-% MAIN FLOW
-\draw[arr] (q.east) -- (hyb.west);
-\draw[arr] (hyb.east) -- (rr.west);
-\draw[arr] (rr.east) -- (gr.west);
-
-% EVIDENCE GRADE: STRONG PATH
-\draw[arr] (gr.south) -- (gen.north east)
-  node[pos=0.35,right=2pt,lbl] {strong};
-
-% EVIDENCE GRADE: WEAK PATH
-\draw[arr] (gr.south) -- (rw.north)
-  node[midway,right=4pt,lbl] {weak};
-
-% REWRITE FEEDBACK LOOP
-\draw[arr] (rw.east) -- ++(0.65,0)
-  |- ([yshift=0.35cm]hyb.north)
-  -- (hyb.north);
-
-% GENERATION FLOW
-\draw[arr] (gen.east) -- (sr.west);
-\draw[arr] (sr.west) -- (sup.east);
-
-% SUPPORTED DECISION
-\draw[arr] (sup.south) -- (ok.north)
-  node[midway,left=4pt,lbl] {yes};
-
-\draw[arr] (sup.south east) -- ++(0.35,-0.35)
-  -| (fl.north)
-  node[pos=0.25,above,lbl] {no};
-
-\end{tikzpicture}
-
-\vspace{5pt}
-
-{\small
-\textcolor{goodgreen}{\textbf{Green}} $\geq$0.80 \quad
-\textcolor{warnamber}{\textbf{Amber}} 0.50--0.79 \quad
-\textcolor{badred}{\textbf{Red}} $<$0.50
-\quad$\Rightarrow$\quad Review Queue (lowest confidence first)}
-
+\column{0.34\textwidth}
+\begin{alertblock}{The point}
+  \small
+  The chunk now carries its own \textbf{product, section and meaning},
+  so it can be found even by a vague query.
+\end{alertblock}
+\end{columns}
 \end{frame}
 
+% ---------- B5: CORPUS IN NUMBERS ----------
+\begin{frame}{Pilot Corpus in Numbers -- Novex Cetirizine Tablet}
+\centering
+\vspace{2pt}
+\metricbox{75}{chunks}{from 3 source files}\hfill
+\metricbox{62}{with a parent link}{11 level 1, 64 level 2}\hfill
+\metricbox{6}{contain tables}{each kept whole}
+
+\vspace{10pt}
+\begin{columns}[T,onlytextwidth]
+\column{0.48\textwidth}
+\begin{block}{Chunks per source}
+  \centering
+  \small
+  \begin{tabular}{lr}
+    \toprule
+    ND.pdf & 46 \\
+    Product insert (DOCX) & 26 \\
+    Unit Composition (PDF) & 3 \\
+    \midrule
+    \textbf{Total} & \textbf{75} \\
+    \bottomrule
+  \end{tabular}
+\end{block}
+
+\column{0.48\textwidth}
+\begin{block}{Chunk size}
+  \small
+  \begin{itemize}\setlength\itemsep{3pt}
+    \item Average length: \textbf{298 characters}
+    \item Longest chunk: 1{,}794 characters
+    \item Small and focused: each chunk is about a single topic
+  \end{itemize}
+\end{block}
+\end{columns}
+\end{frame}
 
 % ================================================================
 %  SLIDE 11 – RESULTS: RETRIEVAL
